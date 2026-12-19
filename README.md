@@ -2,8 +2,9 @@
 
 An HTTP/1.1 server framework for [Rattle](https://github.com/anthropics/rattle), built for throughput.
 
-> **Status: work in progress.** The code is written against Rattle's standard library but has not been
-> through the compiler yet (bootstrapping it takes hours). Expect fixes. No benchmark numbers until it runs.
+> **Status: early, but real.** It builds with Rattle's compiler with every proof checked, so the
+> library and the example are proved memory safe. It has no functional contracts yet, and Rattle itself
+> is a research preview that isn't security audited.
 
 ```rust
 use venom::{App, Request, Response};
@@ -41,15 +42,32 @@ fn main() {
   Dynamic routes are matched segment by segment.
 
 It is written in Rattle's Rust dialect on top of raw `std::os::linux` system calls (`epoll_*`,
-`accept4`, `recvfrom`, `sendto`), so Rattle proves it memory safe; it has no functional contracts yet.
+`accept4`, `recvfrom`, `sendto`). Rattle proves it memory safe with its default tactic alone: the one
+place that needed a change was `epoll_wait`, whose buffer now has its size in its type.
+
+## Numbers
+
+`examples/hello`, built by Rattle at O3 with proofs, against the same sources built by
+`rustc -C opt-level=3 -C target-cpu=native` over the libc shim. Both on an i7-14700F (28 threads), with
+`wrk -t8 -c256` on the same machine over loopback, so the load generator takes part of the processor.
+
+| | Rattle, verified | rustc |
+|---|---|---|
+| `GET /plaintext` | 1.71M req/s | 1.71M req/s |
+| The same, 16 requests pipelined | 16.3M req/s | 16.3M req/s |
+| `GET /users/:id` (a param and an allocation) | 1.69M req/s, p99 196 µs | 1.71M req/s, p99 196 µs |
+
+These are one machine's loopback numbers, not a comparison with other frameworks.
 
 ## Building
 
-Rattle only targets x86-64 Linux. Build its compiler first (see Rattle's README), check this repository
-out beside it, and point `local_path_override` in `MODULE.bazel` at Rattle's `rattle/` folder.
+Rattle only targets x86-64 Linux. Build its compiler first (see Rattle's README; it took about an hour
+and a half here), check this repository out beside it, and point `local_path_override` in
+`MODULE.bazel` at Rattle's `rattle/` folder.
 
 ```sh
-bazel run //examples/hello
+bazel build //:venom         # checks every proof
+bazel run //examples/hello   # an O3 executable, on port 8080
 ```
 
 ## Testing
