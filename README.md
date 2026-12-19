@@ -140,7 +140,8 @@ deterministic fuzzers. `tests/integration.py` starts `examples/hello` and talks 
 keep-alive, pipelining, requests split byte by byte, large bodies, malformed input, slow readers,
 abrupt disconnects, async handlers that wait side by side, the timeouts, and stopping on a signal.
 `shim/` stands in for what only Rattle has, so that all of it runs with plain rustc beside a checkout
-of coil, which is what CI does. The proofs run only where Rattle's compiler is built.
+of coil. CI runs both: the rustc build, and Rattle's build with every proof checked, in the
+[rattlec](https://github.com/chalfel/rattlec) image.
 
 ## Not there yet
 
