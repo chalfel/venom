@@ -223,6 +223,25 @@ class Server(unittest.TestCase):
         self.assertEqual(ask(b"GET / HTTP/1.1\r\n\r\n")[0], 200)
         stalled.close()
 
+    def test_slow_reader_gets_every_response(self):
+        """The server pauses on a full socket and resumes when it drains."""
+        count = 30_000
+        with connect() as sock:
+            sender = threading.Thread(target=sock.sendall, args=(b"GET /json HTTP/1.1\r\n\r\n" * count,))
+            sender.start()
+            time.sleep(0.3)
+            received = b""
+            sock.settimeout(10)
+            wanted = None
+            while wanted is None or len(received) < wanted:
+                chunk = sock.recv(1 << 20)
+                self.assertTrue(chunk)
+                received += chunk
+                if wanted is None and b'World!"}' in received:
+                    wanted = (received.index(b'World!"}') + 8) * count
+            sender.join()
+            self.assertEqual(received.count(b"HTTP/1.1 200 OK\r\n"), count)
+
     def test_abrupt_disconnects(self):
         for _ in range(200):
             sock = connect()

@@ -15,6 +15,8 @@ const EVENTS: usize = 512;
 const INITIAL_BUFFER: usize = 16 * 1024;
 const MAX_HEAD: usize = 64 * 1024;
 const BACKLOG: u32 = 4096;
+/// Once this much output is waiting, it is sent before more is read.
+const HIGH_WATER: usize = 256 * 1024;
 
 const BAD_REQUEST: &[u8] = b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
 const TOO_LARGE: &[u8] =
@@ -34,6 +36,22 @@ struct Connection {
     filled: usize,
     output: Vec<u8>,
     sent: usize,
+}
+
+enum Read {
+    /// The socket has no more for now.
+    Drained,
+    /// There is output to send before reading on.
+    Paused,
+    /// The peer is gone.
+    Ended,
+}
+
+enum Flushed {
+    All,
+    /// The socket is full, and an edge will say when it has room.
+    Some,
+    Failed,
 }
 
 struct Worker {
@@ -237,33 +255,48 @@ impl Worker {
             return;
         }
         let mut is_alive = flags & (sys::EPOLLERR | sys::EPOLLHUP) == 0;
-        if is_alive && flags & (sys::EPOLLIN | sys::EPOLLRDHUP) != 0 {
-            is_alive = self.read(fd);
+        while is_alive {
+            // Nothing is read while the peer has yet to take what it was sent,
+            // so a client that never reads can't make the output grow.
+            match flush(fd, &mut self.connections[slot]) {
+                Flushed::All => {}
+                Flushed::Some => return,
+                Flushed::Failed => break,
+            }
+            if self.connections[slot].is_closing {
+                break;
+            }
+            match self.read(fd) {
+                Read::Drained => {
+                    is_alive = !matches!(flush(fd, &mut self.connections[slot]), Flushed::Failed)
+                        && !(self.connections[slot].is_closing && self.connections[slot].output.is_empty());
+                    if is_alive {
+                        return;
+                    }
+                }
+                Read::Paused => {}
+                Read::Ended => break,
+            }
         }
-        if is_alive {
-            is_alive = flush(fd, &mut self.connections[slot]);
-        }
-        if !is_alive {
-            self.connections[slot].is_open = false;
-            sys::close(fd);
-        }
+        self.connections[slot].is_open = false;
+        sys::close(fd);
     }
 
     /// Reads until the socket is empty, answering each whole request into the
-    /// output buffer. It gives `false` if the connection is over.
-    fn read(&mut self, fd: u32) -> bool {
+    /// output buffer.
+    fn read(&mut self, fd: u32) -> Read {
         let connection = &mut self.connections[fd as usize];
         loop {
-            if connection.is_closing {
-                return true;
+            if connection.is_closing || connection.output.len() >= HIGH_WATER {
+                return Read::Paused;
             }
             let room = connection.input.len() - connection.filled;
             let answer = sys::recv(fd, &mut connection.input[connection.filled..]);
             if answer == sys::EAGAIN {
-                return true;
+                return Read::Drained;
             }
             if answer <= 0 {
-                return false;
+                return Read::Ended;
             }
             let received = answer as usize;
             connection.filled += received;
@@ -294,7 +327,7 @@ impl Worker {
                 }
             }
             if connection.is_closing {
-                return true;
+                return Read::Paused;
             }
 
             // Keep what is left of an unfinished request at the front.
@@ -307,31 +340,31 @@ impl Worker {
                 if size >= MAX_HEAD + self.max_body {
                     connection.output.extend_from_slice(TOO_LARGE);
                     connection.is_closing = true;
-                    return true;
+                    return Read::Paused;
                 }
                 connection.input.resize(size * 2, 0);
             } else if received < room {
                 // A short read means the socket is empty, and the next edge
                 // will say when it isn't. That saves a `recv` per request.
-                return true;
+                return Read::Drained;
             }
         }
     }
 }
 
-/// Sends what is pending. It gives `false` if the connection is over.
-fn flush(fd: u32, connection: &mut Connection) -> bool {
+/// Sends what is pending.
+fn flush(fd: u32, connection: &mut Connection) -> Flushed {
     while connection.sent < connection.output.len() {
         let answer = sys::send(fd, &connection.output[connection.sent..]);
         if answer == sys::EAGAIN {
-            return true;
+            return Flushed::Some;
         }
         if answer < 0 {
-            return false;
+            return Flushed::Failed;
         }
         connection.sent += answer as usize;
     }
     connection.output.clear();
     connection.sent = 0;
-    !connection.is_closing
+    Flushed::All
 }
