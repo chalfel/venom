@@ -1,0 +1,10 @@
+"""venom: an HTTP framework for Rattle."""
+
+module(name = "venom")
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    # A checkout of https://github.com/anthropics/rattle, with its compiler built.
+    path = "../rattle-src/rattle",
+)
