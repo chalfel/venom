@@ -180,7 +180,10 @@ pub fn parse<'a>(buffer: &'a [u8], max_body: usize) -> Parsed<'a> {
     // ---- The request line: METHOD SP target SP HTTP/1.x CRLF
     let method_end = match find(buffer, 0, b' ') {
         Some(at) => at,
-        None => return if buffer.len() > 8 { Parsed::Bad } else { Parsed::Partial },
+        // No method is longer than seven bytes, and none holds a line's end.
+        None => {
+            return if buffer.len() > 8 || find(buffer, 0, b'\n').is_some() { Parsed::Bad } else { Parsed::Partial };
+        }
     };
     let method = match method_of(&buffer[0..method_end]) {
         Some(method) => method,
