@@ -385,8 +385,8 @@ class Server(unittest.TestCase):
 class Stopping(unittest.TestCase):
     def test_sigterm_lets_requests_finish(self):
         process = start()
+        slow, idle = [], connect()
         try:
-            idle = connect()
             idle.sendall(b"GET / HTTP/1.1\r\n\r\n")
             self.assertEqual(read_response(idle)[0], 200)
             slow = [connect() for _ in range(40)]
@@ -407,6 +407,8 @@ class Stopping(unittest.TestCase):
             with self.assertRaises(OSError):
                 connect()
         finally:
+            for sock in slow + [idle]:
+                sock.close()
             process.kill()
             process.wait()
 
