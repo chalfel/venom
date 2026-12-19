@@ -11,7 +11,6 @@ pub const EPOLLOUT: u32 = 0x4;
 pub const EPOLLERR: u32 = 0x8;
 pub const EPOLLHUP: u32 = 0x10;
 pub const EPOLLRDHUP: u32 = 0x2000;
-pub const EPOLLEXCLUSIVE: u32 = 0x1000_0000;
 pub const EPOLLET: u32 = 0x8000_0000;
 
 const AF_INET: u32 = 2;

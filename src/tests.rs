@@ -271,7 +271,7 @@ fn never_panics_on_damaged_requests() {
         let mut raw = valid.to_vec();
         let changes = 1 + next(&mut state) % 3;
         let mut i = 0;
-        while i < changes {
+        while i < changes && !raw.is_empty() {
             let at = (next(&mut state) % raw.len() as u64) as usize;
             match next(&mut state) % 3 {
                 0 => raw[at] = next(&mut state) as u8,
