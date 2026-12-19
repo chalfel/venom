@@ -52,6 +52,19 @@ out beside it, and point `local_path_override` in `MODULE.bazel` at Rattle's `ra
 bazel run //examples/hello
 ```
 
+## Testing
+
+```sh
+bazel test //:venom_test   # the unit tests, under Rattle
+./shim/test.sh             # the same sources under rustc, plus the socket tests
+```
+
+`src/tests.rs` has the unit tests for the parser, the router and the response writer, with two
+deterministic fuzzers. `tests/integration.py` starts `examples/hello` and talks to it over real sockets:
+keep-alive, pipelining, requests split byte by byte, large bodies, malformed input, slow readers and
+abrupt disconnects. `shim/` swaps Rattle's `std::os::linux` for libc so that all of it runs with plain
+rustc, which is what CI does.
+
 ## Not there yet
 
 Chunked request bodies, TLS, HTTP/2, streaming responses, timeouts for idle connections, middleware.
