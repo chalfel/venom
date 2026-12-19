@@ -11,7 +11,6 @@ use crate::response::{DATE_LEN, Response, http_date};
 use crate::router::{Handler, Router};
 use crate::sys;
 
-const EVENTS: usize = 512;
 const INITIAL_BUFFER: usize = 16 * 1024;
 const MAX_HEAD: usize = 64 * 1024;
 const BACKLOG: u32 = 4096;
@@ -187,9 +186,9 @@ fn serve(port: u16, router: Arc<Router>, clock: Arc<AtomicU64>, max_body: usize)
 
 impl Worker {
     fn run(&mut self) -> isize {
-        let mut events = vec![0u8; EVENTS * 12];
+        let mut events = [0u8; sys::EVENT_BYTES];
         loop {
-            let count = sys::epoll_wait(self.epoll, &mut events, EVENTS as u32);
+            let count = sys::epoll_wait(self.epoll, &mut events);
             if count < 0 {
                 return count;
             }
