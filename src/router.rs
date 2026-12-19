@@ -2,30 +2,24 @@
 //! The others are matched segment by segment, in the order they were added.
 
 use crate::request::{METHODS, Method, Request};
-use crate::response::Response;
 
-pub type Handler = fn(&Request<'_>, &mut Response<'_>);
-
-struct Route {
+struct Route<H> {
     pattern: Vec<u8>,
-    handler: Handler,
+    handler: H,
 }
 
-struct Table {
-    exact: Vec<Route>,
+struct Table<H> {
+    exact: Vec<Route<H>>,
     /// Open addressing: 0 is empty, and `n` is `exact[n - 1]`.
     slots: Vec<u32>,
     mask: usize,
-    dynamic: Vec<Route>,
+    dynamic: Vec<Route<H>>,
 }
 
-pub struct Router {
-    tables: Vec<Table>,
-    not_found: Handler,
-}
-
-fn default_not_found(_request: &Request<'_>, response: &mut Response<'_>) {
-    response.status(404);
+/// Finds the handler of a request. A handler is any value that is cheap to copy.
+pub struct Router<H> {
+    tables: Vec<Table<H>>,
+    not_found: H,
 }
 
 fn hash(bytes: &[u8]) -> usize {
@@ -85,18 +79,19 @@ fn fits(pattern: &[u8], path: &[u8], request: &mut Request<'_>) -> bool {
     s == path.len()
 }
 
-impl Router {
-    pub fn new() -> Router {
+impl<H: Copy> Router<H> {
+    /// A router with no routes, which gives `not_found` for every request.
+    pub fn new(not_found: H) -> Router<H> {
         let mut tables = Vec::with_capacity(METHODS);
         let mut i = 0;
         while i < METHODS {
             tables.push(Table { exact: Vec::new(), slots: Vec::new(), mask: 0, dynamic: Vec::new() });
             i += 1;
         }
-        Router { tables, not_found: default_not_found }
+        Router { tables, not_found }
     }
 
-    pub fn add(&mut self, method: Method, pattern: &[u8], handler: Handler) {
+    pub fn add(&mut self, method: Method, pattern: &[u8], handler: H) {
         let table = &mut self.tables[method.index()];
         let route = Route { pattern: pattern.to_vec(), handler };
         if is_dynamic(pattern) {
@@ -106,7 +101,7 @@ impl Router {
         }
     }
 
-    pub fn set_not_found(&mut self, handler: Handler) {
+    pub fn set_not_found(&mut self, handler: H) {
         self.not_found = handler;
     }
 
@@ -136,7 +131,7 @@ impl Router {
     }
 
     /// The handler for a request, whose params it fills in.
-    pub fn find(&self, request: &mut Request<'_>) -> Handler {
+    pub fn find(&self, request: &mut Request<'_>) -> H {
         // HEAD is answered by the GET route, without its body.
         let method = if request.method == Method::Head { Method::Get } else { request.method };
         let table = &self.tables[method.index()];

@@ -4,6 +4,8 @@
     python3 tests/integration.py PATH_TO_HELLO
 """
 import hashlib
+import os
+import signal
 import socket
 import subprocess
 import sys
@@ -17,6 +19,20 @@ BINARY = None
 
 def connect():
     return socket.create_connection(("127.0.0.1", PORT), timeout=5)
+
+
+def parse_one(data):
+    """One response from bytes that were already read, or EOFError if it isn't whole."""
+    if b"\r\n\r\n" not in data:
+        raise EOFError(data)
+    head, rest = data.split(b"\r\n\r\n", 1)
+    lines = head.split(b"\r\n")
+    status = int(lines[0].split()[1])
+    headers = dict(line.lower().split(b": ", 1) for line in lines[1:])
+    length = int(headers[b"content-length"])
+    if len(rest) < length:
+        raise EOFError(data)
+    return status, headers, rest[:length], rest[length:]
 
 
 def read_response(sock, head_only=False):
@@ -58,17 +74,27 @@ def is_closed(sock):
         return True
 
 
+TIMEOUT = 2.0
+
+
+def start():
+    """Starts the server with a short timeout, and waits until it listens."""
+    environment = dict(os.environ, VENOM_TIMEOUT_MS=str(int(TIMEOUT * 1000)))
+    process = subprocess.Popen([BINARY], env=environment)
+    for _ in range(100):
+        try:
+            connect().close()
+            return process
+        except OSError:
+            time.sleep(0.05)
+    process.kill()
+    raise RuntimeError("the server did not start")
+
+
 class Server(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.process = subprocess.Popen([BINARY])
-        for _ in range(100):
-            try:
-                connect().close()
-                return
-            except OSError:
-                time.sleep(0.05)
-        raise RuntimeError("the server did not start")
+        cls.process = start()
 
     @classmethod
     def tearDownClass(cls):
@@ -269,6 +295,129 @@ class Server(unittest.TestCase):
         for thread in threads:
             thread.join()
         self.assertEqual(failures, [])
+
+    def test_async_handler(self):
+        started = time.time()
+        status, _, body = ask(b"GET /slow/150 HTTP/1.1\r\n\r\n")
+        self.assertEqual((status, body), (200, b"done"))
+        self.assertGreaterEqual(time.time() - started, 0.15)
+
+    def test_async_handlers_wait_side_by_side(self):
+        """A handler that waits doesn't hold up its thread's other connections."""
+        count = 300
+        socks = [connect() for _ in range(count)]
+        started = time.time()
+        for sock in socks:
+            sock.sendall(b"GET /slow/300 HTTP/1.1\r\n\r\n")
+        for sock in socks:
+            status, _, body, _ = read_response(sock)
+            self.assertEqual((status, body), (200, b"done"))
+            sock.close()
+        # One after the other on each thread, they would take minutes.
+        self.assertLess(time.time() - started, 1.5)
+
+    def test_async_and_sync_pipelined_keep_order(self):
+        with connect() as sock:
+            sock.sendall(
+                b"GET /users/a HTTP/1.1\r\n\r\nGET /slow/50 HTTP/1.1\r\n\r\nGET /users/b HTTP/1.1\r\n\r\n"
+            )
+            bodies = []
+            rest = b""
+            for _ in range(3):
+                while True:
+                    try:
+                        _, _, body, rest = parse_one(rest)
+                        break
+                    except EOFError:
+                        chunk = sock.recv(65536)
+                        self.assertTrue(chunk)
+                        rest += chunk
+                bodies.append(body)
+            self.assertEqual(bodies, [b'{"id":"a"}', b"done", b'{"id":"b"}'])
+
+    def test_idle_connection_is_closed(self):
+        with connect() as sock:
+            sock.sendall(b"GET / HTTP/1.1\r\n\r\n")
+            self.assertEqual(read_response(sock)[0], 200)
+            started = time.time()
+            sock.settimeout(TIMEOUT + 3)
+            self.assertEqual(sock.recv(1), b"")
+            self.assertGreaterEqual(time.time() - started, TIMEOUT - 0.3)
+
+    def test_slow_request_is_cut_off(self):
+        """Trickling a request doesn't keep its connection past the timeout."""
+        with connect() as sock:
+            started = time.time()
+            closed = False
+            for byte in b"GET / HTTP/1.1\r\nHost: a-very-slow-client.example\r\n":
+                try:
+                    sock.sendall(bytes([byte]))
+                    sock.settimeout(0.25)
+                    if sock.recv(1) == b"":
+                        closed = True
+                        break
+                except socket.timeout:
+                    continue
+                except OSError:
+                    closed = True
+                    break
+            self.assertTrue(closed)
+            self.assertLess(time.time() - started, TIMEOUT + 2)
+
+    def test_busy_connection_outlives_the_timeout(self):
+        with connect() as sock:
+            for _ in range(5):
+                sock.sendall(b"GET / HTTP/1.1\r\n\r\n")
+                self.assertEqual(read_response(sock)[0], 200)
+                time.sleep(TIMEOUT * 0.6)
+
+    def test_request_and_close_together(self):
+        """A client that asks and half-closes at once still gets its answer."""
+        for _ in range(50):
+            with connect() as sock:
+                sock.sendall(b"GET / HTTP/1.1\r\n\r\n")
+                sock.shutdown(socket.SHUT_WR)
+                status, _, body, _ = read_response(sock)
+                self.assertEqual((status, body), (200, b"Hello, World!"))
+                self.assertTrue(is_closed(sock))
+
+
+class Stopping(unittest.TestCase):
+    def test_sigterm_lets_requests_finish(self):
+        process = start()
+        try:
+            idle = connect()
+            idle.sendall(b"GET / HTTP/1.1\r\n\r\n")
+            self.assertEqual(read_response(idle)[0], 200)
+            slow = [connect() for _ in range(40)]
+            for sock in slow:
+                sock.sendall(b"GET /slow/600 HTTP/1.1\r\n\r\n")
+            time.sleep(0.2)
+            started = time.time()
+            process.send_signal(signal.SIGTERM)
+            for sock in slow:
+                status, _, body, _ = read_response(sock)
+                self.assertEqual((status, body), (200, b"done"))
+                self.assertTrue(is_closed(sock))
+            self.assertEqual(process.wait(timeout=5), 0)
+            # It waited for the requests, and not for the idle connection.
+            self.assertGreaterEqual(time.time() - started, 0.3)
+            self.assertLess(time.time() - started, 2.5)
+            self.assertTrue(is_closed(idle))
+            with self.assertRaises(OSError):
+                connect()
+        finally:
+            process.kill()
+            process.wait()
+
+    def test_sigint_stops_an_idle_server(self):
+        process = start()
+        try:
+            process.send_signal(signal.SIGINT)
+            self.assertEqual(process.wait(timeout=5), 0)
+        finally:
+            process.kill()
+            process.wait()
 
 
 if __name__ == "__main__":

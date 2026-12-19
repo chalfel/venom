@@ -292,6 +292,12 @@ fn never_panics_on_damaged_requests() {
 
 // ---- The router
 
+type Plain = fn(&Request<'_>, &mut Response<'_>);
+
+fn none(_request: &Request<'_>, response: &mut Response<'_>) {
+    response.status(404);
+}
+
 fn home(_request: &Request<'_>, response: &mut Response<'_>) {
     response.text(b"home");
 }
@@ -321,8 +327,8 @@ fn missing(_request: &Request<'_>, response: &mut Response<'_>) {
 
 fn silent(_request: &Request<'_>, _response: &mut Response<'_>) {}
 
-fn router() -> Router {
-    let mut router = Router::new();
+fn router() -> Router<Plain> {
+    let mut router: Router<Plain> = Router::new(none);
     router.add(Method::Get, b"/", home);
     router.add(Method::Get, b"/users", list);
     router.add(Method::Post, b"/users", create);
@@ -335,7 +341,7 @@ fn router() -> Router {
 }
 
 /// What the routed handler writes for one raw request.
-fn answer(router: &Router, raw: &[u8]) -> Vec<u8> {
+fn answer(router: &Router<Plain>, raw: &[u8]) -> Vec<u8> {
     let (mut request, _) = whole(raw);
     let handler = router.find(&mut request);
     let mut out = Vec::new();
@@ -432,7 +438,7 @@ fn a_missing_param_is_empty() {
 
 #[test]
 fn uses_a_custom_not_found() {
-    let mut router = Router::new();
+    let mut router: Router<Plain> = Router::new(none);
     router.add(Method::Get, b"/", home);
     router.set_not_found(missing);
     router.seal();
@@ -442,14 +448,14 @@ fn uses_a_custom_not_found() {
 
 #[test]
 fn an_empty_router_answers_404() {
-    let mut router = Router::new();
+    let mut router: Router<Plain> = Router::new(none);
     router.seal();
     assert!(answer(&router, b"GET / HTTP/1.1\r\n\r\n").starts_with(b"HTTP/1.1 404 "));
 }
 
 #[test]
 fn finds_each_of_many_exact_routes() {
-    let mut router = Router::new();
+    let mut router: Router<Plain> = Router::new(none);
     let mut i = 0;
     while i < 500 {
         let mut path = b"/route/".to_vec();
